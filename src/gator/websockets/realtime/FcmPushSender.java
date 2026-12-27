@@ -40,7 +40,7 @@ final class FcmPushSender {
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
             if(response.statusCode() >= 200 && response.statusCode() < 300) return new Result(true, false, null);
             String body = response.body() == null ? "" : response.body();
-            return new Result(false, permanent(response.statusCode(), body), "FCM HTTP " + response.statusCode());
+            return failure(response.statusCode(), body);
         } catch(Exception error) {
             return new Result(false, false, error.getClass().getSimpleName());
         }
@@ -68,13 +68,34 @@ final class FcmPushSender {
         return Math.min(300, 1 << Math.min(Math.max(attempts, 1), 8));
     }
 
-    static boolean permanent(int status, String body) {
-        return status == 400 || status == 404 || body.contains("UNREGISTERED");
+    static Result failure(int status, String body) {
+        // A 404 alone can also mean that the configured endpoint is wrong.
+        if(status == 404) {
+            try {
+                var error = JsonParser.parseString(body).getAsJsonObject().getAsJsonObject("error");
+                if(error != null && error.has("details")) {
+                    for(JsonElement value : error.getAsJsonArray("details")) {
+                        if(!value.isJsonObject()) continue;
+                        JsonObject detail = value.getAsJsonObject();
+                        if("type.googleapis.com/google.firebase.fcm.v1.FcmError".equals(string(detail, "@type", ""))
+                                && "UNREGISTERED".equals(string(detail, "errorCode", "")))
+                            return new Result(false, true, "FCM HTTP 404 UNREGISTERED", true);
+                    }
+                }
+            } catch(com.google.gson.JsonParseException | IllegalStateException | ClassCastException malformed) {
+                // Keep the token if FCM did not supply a usable reason.
+            }
+        }
+        return new Result(false, status == 400 || status == 404, "FCM HTTP " + status);
     }
 
     private static String string(JsonObject object, String name, String fallback) {
         return object.has(name) && object.get(name).isJsonPrimitive() ? object.get(name).getAsString() : fallback;
     }
 
-    record Result(boolean sent, boolean permanent, String error) {}
+    record Result(boolean sent, boolean permanent, String error, boolean invalidToken) {
+        Result(boolean sent, boolean permanent, String error) {
+            this(sent, permanent, error, false);
+        }
+    }
 }

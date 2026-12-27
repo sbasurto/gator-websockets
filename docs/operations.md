@@ -207,3 +207,20 @@ No detener PostgreSQL o Keycloak en esta prueba: esa falla aún no está cubiert
 - E2E directo entre hosts: `distributed=true`.
 - Corte de HAProxy y ambos procesos del nodo primario: el secundario continuó después de 6 s.
 - Temporales que contenían configuración, certificado o credenciales eliminados.
+
+## Tokens Android rechazados por Firebase
+
+Ante una respuesta HTTP 404 con detalle `google.firebase.fcm.v1.FcmError` y
+`UNREGISTERED`, el despachador marca el intento como fallido y retira el token
+Android que usó para el envío. Una renovación posterior al mensaje se conserva.
+La operación es atómica y mantiene vigentes las cuentas y el dispositivo.
+Un 404 genérico queda registrado como fallo. Los fallos históricos sin detalle
+no justifican eliminar registros. Consultar los [códigos oficiales de Firebase](https://firebase.google.com/docs/cloud-messaging/error-codes).
+
+La prueba de base requiere la conexión de desarrollo de Gator Mail. Crea tablas
+temporales con datos sintéticos y revierte la transacción.
+
+```bash
+./gradlew check jar
+java -cp build/classes/java/test:dist/gator-websockets.jar gator.websockets.realtime.TokenRetirementSelfCheck
+```

@@ -441,6 +441,10 @@ public final class GatorRealtimeCoordinator implements AutoCloseable {
     }
 
     private void finishPush(Connection connection, PendingPush push, FcmPushSender.Result result) throws Exception {
+        if(result.invalidToken() && "fcm".equals(push.provider())) {
+            retireAndroidToken(connection, push.id(), push.attempts(), result.error());
+            return;
+        }
         String status = result.sent() ? "delivered" : result.permanent() || push.attempts() >= 8 ? "failed" : "pending";
         try(PreparedStatement statement = connection.prepareStatement("""
                 update ws_push_delivery set status=?,delivered_at=case when ?='delivered' then clock_timestamp() end,
@@ -452,6 +456,26 @@ public final class GatorRealtimeCoordinator implements AutoCloseable {
             statement.setString(3, result.error());
             statement.setInt(4, FcmPushSender.retrySeconds(push.attempts()));
             statement.setLong(5, push.id());
+            statement.executeUpdate();
+        }
+    }
+
+    static void retireAndroidToken(Connection connection, long pushId, int attempt, String error) throws Exception {
+        // A delayed response must not invalidate a registration renewed after the message.
+        try(PreparedStatement statement = connection.prepareStatement("""
+                with failed as (
+                    update ws_push_delivery set status='failed', last_error=?
+                    where push_delivery_id=? and attempts=? and provider='fcm' and status='pending'
+                    returning target_token,message_id
+                )
+                update app_mobile_devices d set push_token=null, push_updated_at=clock_timestamp()
+                from failed f join ws_message m using(message_id)
+                where d.platform='android' and d.push_token=f.target_token
+                  and (d.push_updated_at is null or d.push_updated_at<=m.created_at)
+                """)) {
+            statement.setString(1, error);
+            statement.setLong(2, pushId);
+            statement.setInt(3, attempt);
             statement.executeUpdate();
         }
     }
